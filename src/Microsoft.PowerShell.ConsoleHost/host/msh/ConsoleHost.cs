@@ -220,7 +220,11 @@ namespace Microsoft.PowerShell
                 }
 
 #if !UNIX
-                TaskbarJumpList.CreateRunAsAdministratorJumpList();
+                if (IsInteractiveStartup())
+                {
+                    // Try creating JumpList only during interactive startup.
+                    TaskbarJumpList.CreateRunAsAdministratorJumpList();
+                }
 #endif
                 // First check for and handle PowerShell running in a server mode.
                 if (s_cpp.ServerMode)
@@ -304,15 +308,9 @@ namespace Microsoft.PowerShell
                     throw hostException;
                 }
 
-                if (LoadPSReadline())
+                if (IsInteractiveStartup())
                 {
                     ProfileOptimization.StartProfile("StartupProfileData-Interactive");
-
-                    if (UpdatesNotification.CanNotifyUpdates)
-                    {
-                        // Start a task in the background to check for the update release.
-                        _ = UpdatesNotification.CheckForUpdates();
-                    }
                 }
                 else
                 {
@@ -378,20 +376,41 @@ namespace Microsoft.PowerShell
 #if UNIX
             const string pwshName = "pwsh";
             const string dotnetToolPathSegment = "/.store/powershell/";
+            const StringComparison procNameCompType = StringComparison.Ordinal;
 #else
             const string pwshName = "pwsh.exe";
             const string dotnetToolPathSegment = @"\.store\powershell\";
+            const StringComparison procNameCompType = StringComparison.OrdinalIgnoreCase;
 #endif
 
             string psExePath = Environment.ProcessPath;
             string psExeHome = Path.GetDirectoryName(psExePath);
             string processName = Path.GetFileName(psExePath);
 
-            // Use 'Environment.ProcessPath' if it points to 'pwsh.exe' or 'pwsh'.
-            if (pwshName.Equals(processName, StringComparison.Ordinal))
+            // Use 'Environment.ProcessPath' if it points to 'pwsh.exe' or 'pwsh'. The 'ProcessPath' on Windows
+            // could be any case as it depends on the `lpCommandLine` argument passed to `CreateProcess`, so we
+            // compare with 'OrdinalIgnoreCase' on Windows.
+            if (pwshName.Equals(processName, procNameCompType))
             {
 #if !UNIX
-                psExeHome = ResolveStablePathIfMsix(psExeHome);
+                // When running from an MSIX package, 'psExeHome' points to the MSIX package folder under "Program Files".
+                //
+                // That path contains a version string and will change with every update. Prepending that path to the PATH
+                // environment variable caused a problem for CMake-based build systems: CMake cached the path to 'pwsh.exe'
+                // when running for the first time from the MSIX PowerShell. That cached path became invalid after the MSIX
+                // PowerShell was updated, which broke CMake.
+                //
+                // So, instead of using the "Program Files" package folder path, we need to use the stable path that contains
+                // the execution alias for the specific MSIX package, e.g. use "%LOCALAPPDATA%\Microsoft\WindowsApps\Microsoft.PowerShell_8wekyb3d8bbwe"
+                // instead of "%ProgramFiles%\WindowsApps\Microsoft.PowerShell_7.x.x.0_x64__8wekyb3d8bbwe".
+                if (Utils.IsMSIXInstallation(out string packageFamilyName))
+                {
+                    string localAppDataDir = Environment.GetFolderPath(
+                        Environment.SpecialFolder.LocalApplicationData,
+                        Environment.SpecialFolderOption.DoNotVerify);
+
+                    psExeHome = $"{localAppDataDir}\\Microsoft\\WindowsApps\\{packageFamilyName}";
+                }
 #endif
                 return psExeHome;
             }
@@ -439,49 +458,6 @@ namespace Microsoft.PowerShell
             }
         }
 #else
-        /// <summary>
-        /// Handle the MSIX package scenario where <paramref name="psExeHome"/> points to the MSIX package folder under "Program Files".
-        ///
-        /// That path contains a version string and will change with every update. Prepending that path to the PATH environment variable
-        /// caused a problem for CMake-based build systems: CMake cached the path to 'pwsh.exe' when running for the first time from the
-        /// MSIX PowerShell. That cached path became invalid after the MSIX PowerShell was updated, which broke CMake.
-        ///
-        /// So, instead of using the "Program Files" package folder path, we need to use the stable path that contains the execution alias
-        /// for the specific MSIX package, e.g. use "%LOCALAPPDATA%\Microsoft\WindowsApps\Microsoft.PowerShell_8wekyb3d8bbwe" instead of
-        /// "%ProgramFiles%\WindowsApps\Microsoft.PowerShell_7.x.x.0_x64__8wekyb3d8bbwe".
-        /// </summary>
-        /// <param name="psExeHome">Path to the directory that contains the pwsh executable.</param>
-        private static string ResolveStablePathIfMsix(string psExeHome)
-        {
-            const string msixPublisherSuffix = "_8wekyb3d8bbwe";
-            const string msixPackageBaseName = "Microsoft.PowerShell";
-
-            if (psExeHome.EndsWith(msixPublisherSuffix, StringComparison.Ordinal))
-            {
-                string programFileDir = Environment.GetFolderPath(
-                    Environment.SpecialFolder.ProgramFiles,
-                    Environment.SpecialFolderOption.DoNotVerify);
-
-                string prefix = $"{programFileDir}\\WindowsApps\\{msixPackageBaseName}";
-                if (psExeHome.StartsWith(prefix, StringComparison.Ordinal))
-                {
-                    int startIndex = prefix.Length;
-                    int underbarIndex = psExeHome.IndexOf('_', startIndex);
-                    if (underbarIndex > 0)
-                    {
-                        ReadOnlySpan<char> channelSuffix = psExeHome.AsSpan(startIndex, underbarIndex - startIndex);
-                        string localAppDataDir = Environment.GetFolderPath(
-                            Environment.SpecialFolder.LocalApplicationData,
-                            Environment.SpecialFolderOption.DoNotVerify);
-
-                        psExeHome = $"{localAppDataDir}\\Microsoft\\WindowsApps\\{msixPackageBaseName}{channelSuffix}{msixPublisherSuffix}";
-                    }
-                }
-            }
-
-            return psExeHome;
-        }
-
         /// <summary>
         /// The break handler for the program.  Dispatches a break event to the current Executor.
         /// </summary>
@@ -1751,7 +1727,7 @@ namespace Microsoft.PowerShell
             }
         }
 
-        private static bool LoadPSReadline()
+        private static bool IsInteractiveStartup()
         {
             // Don't load PSReadline if:
             //   * we don't think the process will be interactive, e.g. -command or -file
@@ -1809,7 +1785,7 @@ namespace Microsoft.PowerShell
                 //    powershell -command "Update-Module PSReadline"
                 // This should work just fine as long as no other instances of PowerShell are running.
                 ReadOnlyCollection<ModuleSpecification> defaultImportModulesList = null;
-                if (!customConfigurationProvided && LoadPSReadline())
+                if (!customConfigurationProvided && IsInteractiveStartup())
                 {
                     // Create and open Runspace with PSReadline.
                     defaultImportModulesList = DefaultInitialSessionState.Modules;
