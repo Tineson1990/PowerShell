@@ -58,7 +58,7 @@ which can be run in interactive mode to correct typos.
 
 To run the spell checker, follow these steps:
 
-* install [Node.js](https://nodejs.org/en/) (v10 or up)
+* install a currently supported [Node.js LTS](https://nodejs.org/en/) release (v24 recommended)
 * install [textlint](https://github.com/textlint/textlint/wiki/Collection-of-textlint-rule) by
   `npm install -g textlint textlint-rule-terminology`
 * run `textlint --rule terminology <changedFileName>`,
@@ -74,7 +74,7 @@ which can be run to see if any links are dead.
 
 To run the link-checker, follow these steps:
 
-* install [Node.js](https://nodejs.org/en/) (v10 or up)
+* install a currently supported [Node.js LTS](https://nodejs.org/en/) release (v24 recommended)
 * install `markdown-link-check` by
   `npm install -g markdown-link-check@3.8.5`
 * run `find . \*.md -exec markdown-link-check {} \;`
