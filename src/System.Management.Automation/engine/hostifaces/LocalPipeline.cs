@@ -269,10 +269,10 @@ namespace System.Management.Automation.Runspaces
             }
         }
 
-        ///<summary>
+        /// <summary>
         /// Helper method for asynchronous invoke
-        ///<returns>Unhandled FlowControl exception if InvocationSettings.ExposeFlowControlExceptions is true.</returns>
-        ///</summary>
+        /// </summary>
+        /// <returns>Unhandled FlowControl exception if InvocationSettings.ExposeFlowControlExceptions is true.</returns>
         private FlowControlException InvokeHelper()
         {
             FlowControlException flowControlException = null;
@@ -487,10 +487,7 @@ namespace System.Management.Automation.Runspaces
                     }
 
                     PSLocalEventManager eventManager = LocalRunspace.Events as PSLocalEventManager;
-                    if (eventManager != null)
-                    {
-                        eventManager.ProcessPendingActions();
-                    }
+                    eventManager?.ProcessPendingActions();
 
                     // restore the trap state...
                     this.LocalRunspace.ExecutionContext.PropagateExceptionsToEnclosingStatementBlock = oldTrapState;
@@ -571,18 +568,6 @@ namespace System.Management.Automation.Runspaces
                     {
                         LocalRunspace.ExecutionContext.InternalHost.SetHostRef(InvocationSettings.Host);
                     }
-                }
-
-                if (LocalRunspace.ExecutionContext.InternalHost.ExternalHost.ShouldSetThreadUILanguageToZero)
-                {
-                    //  BUG: 610329. Pipeline execution happens in a new thread. For
-                    //  Console applications SetThreadUILanguage(0) must be called
-                    //  inorder for the native MUI loader to load the resources correctly.
-                    //  ConsoleHost already does this in its entry point..but the same
-                    //  call is not performed in the Pipeline execution threads causing
-                    //  cmdlets that load native resources show unreadable messages on
-                    //  the console.
-                    Microsoft.PowerShell.NativeCultureResolver.SetThreadUILanguage(0);
                 }
 
                 // Put Execution Context In TLS
@@ -733,7 +718,7 @@ namespace System.Management.Automation.Runspaces
         /// <summary>
         /// Stop the running pipeline.
         /// </summary>
-        /// <param name="syncCall">If true pipeline is stoped synchronously
+        /// <param name="syncCall">If true pipeline is stopped synchronously
         /// else asynchronously.</param>
         protected override void ImplementStop(bool syncCall)
         {
@@ -972,7 +957,7 @@ namespace System.Management.Automation.Runspaces
         }
 
         /// <summary>
-        /// This method sets streams to their orignal states from execution context.
+        /// This method sets streams to their original states from execution context.
         /// This is done when Pipeline is completed/failed/stopped ie., termination state.
         /// </summary>
         private void ClearStreams()
@@ -1070,9 +1055,9 @@ namespace System.Management.Automation.Runspaces
         /// ExecutionContext, if it available in TLS
         /// Null, if ExecutionContext is not available in TLS
         /// </returns>
-        internal static System.Management.Automation.ExecutionContext GetExecutionContextFromTLS()
+        internal static ExecutionContext GetExecutionContextFromTLS()
         {
-            System.Management.Automation.Runspaces.Runspace runspace = Runspace.DefaultRunspace;
+            Runspace runspace = Runspace.DefaultRunspace;
             if (runspace == null)
             {
                 return null;

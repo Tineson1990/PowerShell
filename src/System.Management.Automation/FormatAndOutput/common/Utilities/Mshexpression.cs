@@ -158,8 +158,8 @@ namespace Microsoft.PowerShell.Commands
                 return retVal;
             }
 
-            // If the object passed in is a hashtable, then turn it into a PSCustomObject so
-            // that property expressions can work on it.
+            // If the object passed in is a hashtable, then convert it into a PSCustomObject with its
+            // key-value pairs turned into properties, so property expressions can find the entries.
             var wrappedTarget = IfHashtableWrapAsPSCustomObject(target, out bool wasHashtable);
 
             // we have a string value
@@ -199,13 +199,9 @@ namespace Microsoft.PowerShell.Commands
                     }
                 }
 
-                List<PSMemberInfo> temp = new List<PSMemberInfo>();
-                if (x != null)
-                {
-                    temp.Add(x);
-                }
-
-                members = temp;
+                members = x != null
+                    ? new[] { x }
+                    : Array.Empty<PSMemberInfo>();
             }
 
             // we now have a list of members, we have to expand property sets
@@ -215,8 +211,7 @@ namespace Microsoft.PowerShell.Commands
             foreach (PSMemberInfo member in members)
             {
                 // it can be a property set
-                PSPropertySet propertySet = member as PSPropertySet;
-                if (propertySet != null)
+                if (member is PSPropertySet propertySet)
                 {
                     if (expand)
                     {
@@ -256,9 +251,8 @@ namespace Microsoft.PowerShell.Commands
             {
                 if (!allMembers.Contains(m.Name))
                 {
-                    PSPropertyExpression ex = new PSPropertyExpression(m.Name);
+                    PSPropertyExpression ex = new(m.Name, isResolved: true);
 
-                    ex._isResolved = true;
                     retVal.Add(ex);
                     allMembers.Add(m.Name);
                 }
@@ -304,9 +298,46 @@ namespace Microsoft.PowerShell.Commands
             return retVal;
         }
 
+        internal PSPropertyExpressionResult GetValueForFormatting(PSObject target)
+        {
+            if (Script == null)
+            {
+                if (_isResolved)
+                {
+                    return GetValue(target, eatExceptions: true);
+                }
+
+                if (!HasWildCardCharacters
+                    && PSObject.Base(target) is not Hashtable
+                    && target.BaseObject is not System.Dynamic.IDynamicMetaObjectProvider)
+                {
+                    PSMemberInfo member = target.Members[_stringValue];
+                    if (member == null)
+                    {
+                        return null;
+                    }
+
+                    if (member is PSPropertyInfo)
+                    {
+                        if (_resolvedExpression == null || !string.Equals(_resolvedExpression._stringValue, member.Name, StringComparison.Ordinal))
+                        {
+                            _resolvedExpression = new PSPropertyExpression(member.Name, isResolved: true);
+                        }
+
+                        return _resolvedExpression.GetValue(target, eatExceptions: true);
+                    }
+                }
+            }
+
+            // Expansions and scripts retain their full evaluation and error behavior.
+            List<PSPropertyExpressionResult> results = GetValues(target);
+            return results.Count == 0 ? null : results[0];
+        }
+
         #region Private Members
 
         private CallSite<Func<CallSite, object, object>> _getValueDynamicSite;
+        private PSPropertyExpression _resolvedExpression;
 
         private PSPropertyExpressionResult GetValue(PSObject target, bool eatExceptions)
         {
@@ -326,15 +357,12 @@ namespace Microsoft.PowerShell.Commands
                 }
                 else
                 {
-                    if (_getValueDynamicSite == null)
-                    {
-                        _getValueDynamicSite =
-                            CallSite<Func<CallSite, object, object>>.Create(
-                                    PSGetMemberBinder.Get(
-                                        _stringValue,
-                                        classScope: (Type)null,
-                                        @static: false));
-                    }
+                    _getValueDynamicSite ??=
+                        CallSite<Func<CallSite, object, object>>.Create(
+                            PSGetMemberBinder.Get(
+                                _stringValue,
+                                classScope: (Type)null,
+                                @static: false));
 
                     result = _getValueDynamicSite.Target.Invoke(_getValueDynamicSite, target);
                 }
@@ -358,17 +386,17 @@ namespace Microsoft.PowerShell.Commands
         {
             wrapped = false;
 
-            // If the object passed in is a hashtable, then turn it into a PSCustomObject so
-            // that property expressions can work on it.
-            if (PSObject.Base(target) is Hashtable targetAsHash)
+            // If the object passed in is a hashtable, then convert it into a PSCustomObject with its
+            // key-value pairs turned into properties, so property expressions can find the entries.
+            if (PSObject.Base(target) is Hashtable)
             {
                 wrapped = true;
-                return (PSObject)(LanguagePrimitives.ConvertPSObjectToType(
-                    targetAsHash,
+                return (PSObject)LanguagePrimitives.ConvertPSObjectToType(
+                    target,
                     typeof(PSObject),
                     recursion: false,
                     formatProvider: null,
-                    ignoreUnknownMembers: true));
+                    ignoreUnknownMembers: true);
             }
 
             return target;
@@ -379,5 +407,42 @@ namespace Microsoft.PowerShell.Commands
         private bool _isResolved = false;
 
         #endregion Private Members
+
+    }
+
+    /// <summary>
+    /// Helper class to do wildcard matching on PSPropertyExpressions.
+    /// </summary>
+    internal sealed class PSPropertyExpressionFilter
+    {
+        /// <summary>
+        /// Initializes a new instance of the <see cref="PSPropertyExpressionFilter"/> class
+        /// with the specified array of patterns.
+        /// </summary>
+        /// <param name="wildcardPatternsStrings">Array of pattern strings to use.</param>
+        internal PSPropertyExpressionFilter(string[] wildcardPatternsStrings)
+        {
+            ArgumentNullException.ThrowIfNull(wildcardPatternsStrings);
+
+            _wildcardPatterns = new WildcardPattern[wildcardPatternsStrings.Length];
+            for (int k = 0; k < wildcardPatternsStrings.Length; k++)
+            {
+                _wildcardPatterns[k] = WildcardPattern.Get(wildcardPatternsStrings[k], WildcardOptions.IgnoreCase);
+            }
+        }
+
+        /// <summary>
+        /// Try to match the expression against the array of wildcard patterns.
+        /// The first match short-circuits the search.
+        /// </summary>
+        /// <param name="expression">PSPropertyExpression to test against.</param>
+        /// <returns>True if there is a match, else false.</returns>
+        internal bool IsMatch(PSPropertyExpression expression)
+        {
+            string expressionString = expression.ToString();
+            return _wildcardPatterns.Any(pattern => pattern.IsMatch(expressionString));
+        }
+
+        private readonly WildcardPattern[] _wildcardPatterns;
     }
 }
